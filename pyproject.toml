@@ -7,7 +7,7 @@ name = "rbtools"
 version = "0.1.0"
 description = "Outils de rangement pour la bibliothèque Rekordbox 6 / 7 (doublons, SMASH or PASS, conversion MP3...)"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.10,<3.15"  # sqlcipher3-wheels : pas encore de version pour 3.15
 dependencies = [
   "pyrekordbox>=0.5,<0.6",
   "fastapi>=0.110",

@@ -23,8 +23,9 @@ Il tourne en local sur ton ordinateur (Windows ou macOS) et s'ouvre dans ton nav
 
 ## Installation
 
-1. Installe **Python 3.10 ou plus récent** : <https://www.python.org/downloads/>
-   (sur Windows, coche « Add python.exe to PATH »).
+1. Installe **Python 3.13** (3.10 à 3.14 fonctionnent, **pas 3.15** pour l'instant) :
+   <https://www.python.org/downloads/> (choisis une version 3.13.x) (sur Windows, coche « Add python.exe to PATH »).
+   Sur Windows, si tu as déjà le gestionnaire Python récent (`py install`), le lanceur installe 3.13 tout seul.
 2. Télécharge ce dépôt (bouton vert **Code → Download ZIP**) et dézippe-le.
 3. Double-clique sur :
    - Windows : `Lancer RBTools (Windows).bat`
