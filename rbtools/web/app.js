@@ -193,66 +193,169 @@ VIEWS.home = async () => {
 
 // ------------------------------------------------------------------ Doublons
 VIEWS.duplicates = async () => {
-  header("Finder de doublons", "Morceaux identiques (même artiste + titre, durée proche). Pour chaque groupe, RB Tools garde la version avec le plus de vécu (cues, lectures, playlists), puis la meilleure qualité. Les groupes dont les doublons n'ont jamais été joués, n'ont aucun cue et ne sont dans aucune playlist remontent en premier.");
+  header("Finder de doublons", "Morceaux identiques (même artiste + titre, durée proche). Par défaut, RB Tools garde dans chaque groupe la version avec le plus de vécu (cues, lectures, playlists), puis la meilleure qualité. Utilise les filtres pour choisir quelle version garder et quelles versions cocher.");
   const box = h(`<div class="muted">Recherche…</div>`); view.append(box);
   const groups = await GET("/api/duplicates");
   box.remove();
   if (!groups.length) { view.append(h(`<div class="empty">Aucun doublon trouvé 🎉</div>`)); return; }
-  const safe = groups.filter((g) => g.safe);
-  const bar = h(`<div class="toolbar"><div class="row spread"><div class="row">
-      <span><b>${pl(groups.length, "groupe")}</b> · <b>${safe.length}</b> sans risque</span>
-      <label class="chk"><input type="checkbox" id="only-safe"> Seulement sans risque</label>
-      <label class="chk" title="Le morceau gardé récupère les playlists, l'historique, les My Tags, le compteur de lectures et (s'il n'en a pas) les cues des doublons"><input type="checkbox" id="merge" checked> Fusionner avant de supprimer</label>
-    </div><div class="row"><button class="btn ghost" id="sel-safe">Tout cocher (sans risque)</button>
-      <button class="btn danger" id="del">Supprimer la sélection</button></div></div></div>`);
-  view.append(bar);
-  const list = h(`<div></div>`); view.append(list);
+  for (const g of groups) for (const m of g.members) m.rm = false;
+  const all = groups.flatMap((g) => g.members);
+  const formats = [...new Set(all.map((m) => m.filetype))].sort();
+  const LOSSLESS = [".wav", ".flac", ".aif", ".aiff"];
+  const quality = (m) => (LOSSLESS.includes(m.ext) ? 1000 : Math.min(m.bitrate || 0, 320));
+  const life = (m) => m.hotcues * 3 + m.memcues + m.plays * 2 + m.playlists.length * 3 + m.mytags + (m.rating > 0 ? 1 : 0);
+  const added = (m) => m.added || "9999";
 
+  // ---------------- panneau de filtres
+  const fmtChecks = formats.map((f) => `<label class="chk"><input type="checkbox" class="f-fmt" value="${esc(f)}"> ${esc(f)}</label>`).join(" ");
+  const panel = h(`<div class="card">
+    <b>1. Version à garder dans chaque groupe</b>
+    <div class="row" style="margin:8px 0 14px">
+      <select id="k-rule">
+        <option value="life">Celle qui a le plus de vécu (recommandé)</option>
+        <option value="quality">La meilleure qualité</option>
+        <option value="plays">La plus jouée</option>
+        <option value="old">La plus ancienne dans la collection</option>
+        <option value="new">La plus récente dans la collection</option>
+        <option value="small">Le plus petit fichier</option>
+      </select>
+      <span class="muted">Format prioritaire :</span>
+      <select id="k-fmt"><option value="">aucun</option>${formats.map((f) => `<option>${esc(f)}</option>`).join("")}</select>
+      <button class="btn ghost" id="k-apply">Appliquer à tous les groupes</button>
+    </div>
+    <b>2. Versions à cocher pour suppression</b> <span class="muted">(toutes les conditions remplies doivent être vraies ; la version gardée n'est jamais cochée)</span>
+    <div class="grid2" style="margin:8px 0">
+      <div><span class="muted">Formats :</span> ${fmtChecks} <span class="muted">(aucun coché = tous)</span></div>
+      <div class="row"><span class="muted">Lectures :</span>
+        <select id="f-plays-op"><option value="">peu importe</option><option value="le">au plus</option><option value="ge">au moins</option></select>
+        <input type="number" id="f-plays" min="0" value="0" style="width:80px"></div>
+      <div class="row"><span class="muted">Cues :</span>
+        <select id="f-cues"><option value="">peu importe</option><option value="none">sans cue</option><option value="some">avec cues</option></select>
+        <span class="muted">Playlists :</span>
+        <select id="f-pl"><option value="">peu importe</option><option value="none">dans aucune playlist</option><option value="some">dans au moins une</option></select></div>
+      <div class="row"><span class="muted">Débit inférieur à</span><input type="number" id="f-br" min="0" placeholder="kbps" style="width:80px">
+        <span class="muted">Fichier :</span>
+        <select id="f-exists"><option value="">peu importe</option><option value="missing">manquant</option><option value="present">présent</option></select></div>
+      <div class="row"><span class="muted">Chemin contient :</span><input type="text" id="f-path" placeholder="ex. Downloads" style="flex:1"></div>
+      <div class="row"><span class="muted">Qualité vs version gardée :</span>
+        <select id="f-vs"><option value="">peu importe</option><option value="worse">moins bonne</option><option value="same">identique ou moins bonne</option></select>
+        <label class="chk"><input type="checkbox" id="f-safe"> groupes sans risque uniquement</label></div>
+    </div>
+    <div class="row"><button class="btn" id="f-check">Cocher les versions correspondantes</button>
+      <button class="btn ghost" id="f-uncheck">Décocher les correspondantes</button>
+      <button class="btn ghost" id="f-clear">Tout décocher</button>
+      <span class="muted" id="f-count"></span></div>
+  </div>`);
+  const bar = h(`<div class="toolbar"><div class="row spread"><div class="row">
+      <span id="sum"></span>
+      <select id="show"><option value="all">Afficher tous les groupes</option><option value="checked">Seulement les groupes avec des cases cochées</option><option value="safe">Seulement les groupes sans risque</option></select>
+      <label class="chk" title="La version gardée récupère playlists, historique, My Tags, compteur de lectures et (si elle n'en a pas) les cues des doublons"><input type="checkbox" id="merge" checked> Fusionner avant de supprimer</label>
+    </div><button class="btn danger" id="del">Supprimer la sélection</button></div></div>`);
+  const list = h(`<div></div>`);
+  view.append(panel, bar, list);
+
+  // ---------------- logique des filtres
+  function matches(m, g) {
+    if (m.keep) return false;
+    const keeper = g.members.find((x) => x.keep);
+    if ($("#f-safe").checked && !g.safe) return false;
+    const fm = $$(".f-fmt:checked", panel).map((c) => c.value);
+    if (fm.length && !fm.includes(m.filetype)) return false;
+    const op = $("#f-plays-op").value, n = Number($("#f-plays").value) || 0;
+    if (op === "le" && m.plays > n) return false;
+    if (op === "ge" && m.plays < n) return false;
+    const cues = m.hotcues + m.memcues;
+    if ($("#f-cues").value === "none" && cues) return false;
+    if ($("#f-cues").value === "some" && !cues) return false;
+    if ($("#f-pl").value === "none" && m.playlists.length) return false;
+    if ($("#f-pl").value === "some" && !m.playlists.length) return false;
+    const br = Number($("#f-br").value);
+    if (br && (LOSSLESS.includes(m.ext) || !m.bitrate || m.bitrate >= br)) return false;
+    if ($("#f-exists").value === "missing" && m.exists) return false;
+    if ($("#f-exists").value === "present" && !m.exists) return false;
+    const p = $("#f-path").value.trim().toLowerCase();
+    if (p && !m.path.toLowerCase().includes(p)) return false;
+    if ($("#f-vs").value === "worse" && !(quality(m) < quality(keeper))) return false;
+    if ($("#f-vs").value === "same" && !(quality(m) <= quality(keeper))) return false;
+    return true;
+  }
+  const matching = () => groups.flatMap((g) => g.members.filter((m) => matches(m, g)));
+  function updateCount() { $("#f-count").textContent = `${pl(matching().length, "version correspond", "versions correspondent")} aux critères`; }
+  $$("input, select", panel).forEach((el) => el.addEventListener("input", updateCount));
+  $("#f-check").onclick = () => { matching().forEach((m) => (m.rm = true)); render(); };
+  $("#f-uncheck").onclick = () => { matching().forEach((m) => (m.rm = false)); render(); };
+  $("#f-clear").onclick = () => { all.forEach((m) => (m.rm = false)); render(); };
+
+  function setKeeper(g, keeper) {
+    g.members.forEach((m) => { m.keep = m === keeper; if (m.keep) m.rm = false; });
+  }
+  $("#k-apply").onclick = () => {
+    const rule = $("#k-rule").value, pref = $("#k-fmt").value;
+    const score = {
+      life: (m) => [life(m), quality(m)], quality: (m) => [quality(m), life(m)], plays: (m) => [m.plays, life(m)],
+      old: (m) => [-Number(added(m).replace(/\D/g, "").slice(0, 8) || 0), life(m)],
+      new: (m) => [Number(added(m).replace(/\D/g, "").slice(0, 8) || 0), life(m)], small: (m) => [-m.size, life(m)],
+    }[rule];
+    const key = (m) => [m.exists ? 1 : 0, pref && m.filetype === pref ? 1 : 0, ...score(m)];
+    const cmp = (a, b) => { const ka = key(a), kb = key(b); for (let i = 0; i < ka.length; i++) if (ka[i] !== kb[i]) return kb[i] - ka[i]; return 0; };
+    groups.forEach((g) => setKeeper(g, [...g.members].sort(cmp)[0]));
+    render(); updateCount();
+    toast("Version gardée mise à jour dans tous les groupes", "ok");
+  };
+
+  // ---------------- affichage
+  function summary() {
+    let n = 0, bytes = 0;
+    for (const g of groups) {
+      const k = g.members.find((m) => m.keep);
+      for (const m of g.members) if (m.rm) { n++; if (m.exists && m.path !== k.path) bytes += m.size; }
+    }
+    $("#sum").innerHTML = `<b>${pl(groups.length, "groupe")}</b> · <b>${pl(n, "version cochée", "versions cochées")}</b> · ${size(bytes)} à libérer`;
+    $("#del").disabled = !n;
+  }
   function render() {
-    const only = $("#only-safe").checked;
+    const show = $("#show").value;
     list.innerHTML = "";
     for (const [gi, g] of groups.entries()) {
-      if (only && !g.safe) continue;
+      if (show === "safe" && !g.safe) continue;
+      if (show === "checked" && !g.members.some((m) => m.rm)) continue;
       const el = h(`<div class="group" data-g="${gi}"><div class="group-head"><span class="name">${esc(g.label)}</span>
         ${g.safe ? `<span class="badge ok">sans risque</span>` : `<span class="badge warn">à vérifier</span>`}
         <span class="badge">${g.members.length} versions</span><span class="badge">${size(g.freed)} récupérables</span></div>
         <table><tbody>${g.members.map((m, mi) => `<tr class="${m.keep ? "keep-row" : "del-row"}">
           <td style="width:70px"><label class="chk" title="Garder cette version"><input type="radio" name="k${gi}" value="${mi}" ${m.keep ? "checked" : ""}> garder</label></td>
-          <td style="width:30px"><input type="checkbox" class="rm" data-m="${mi}" title="Supprimer" ${m.keep ? "disabled" : ""}></td>
+          <td style="width:30px"><input type="checkbox" class="rm" data-m="${mi}" title="Supprimer" ${m.keep ? "disabled" : ""} ${m.rm ? "checked" : ""}></td>
           <td style="width:36px">${m.exists ? playBtn(m.id) : ""}</td>
           <td>${trackCell(m)}</td><td>${fmtBadge(m)} <span class="badge">${size(m.size)}</span> <span class="badge">${dur(m.length)}</span></td>
           <td>${lifeBadges(m)}${m.same_file_as_keeper ? `<span class="badge blue">même fichier</span>` : ""}</td>
           <td class="path" title="${esc(m.path)}">${esc(m.path)}</td></tr>`).join("")}</tbody></table></div>`);
       el.addEventListener("change", (e) => {
-        if (e.target.type !== "radio") return;
-        const k = Number(e.target.value);
-        g.members.forEach((m, mi) => (m.keep = mi === k));
-        $$(".rm", el).forEach((c, mi) => { c.disabled = mi === k; if (mi === k) c.checked = false; c.closest("tr").className = mi === k ? "keep-row" : "del-row"; });
+        if (e.target.type === "radio") { setKeeper(g, g.members[Number(e.target.value)]); render(); return; }
+        if (e.target.classList.contains("rm")) { g.members[e.target.dataset.m].rm = e.target.checked; summary(); }
       });
       list.append(el);
     }
+    summary();
   }
-  render();
-  $("#only-safe").onchange = render;
-  $("#sel-safe").onclick = () => $$(".group", list).forEach((el) => {
-    const g = groups[el.dataset.g];
-    if (g.safe) $$(".rm", el).forEach((c) => { if (!c.disabled) c.checked = true; });
-  });
+  $("#show").onchange = render;
+  render(); updateCount();
+
   $("#del").onclick = async () => {
     const decisions = [];
-    let n = 0, bytes = 0;
-    for (const el of $$(".group", list)) {
-      const g = groups[el.dataset.g];
+    let n = 0, bytes = 0, withLife = 0;
+    for (const g of groups) {
       const keeper = g.members.find((m) => m.keep);
-      const remove = $$(".rm", el).filter((c) => c.checked).map((c) => g.members[c.dataset.m]);
+      const remove = g.members.filter((m) => m.rm && !m.keep);
       if (!remove.length) continue;
       decisions.push({ keeper: keeper.id, remove: remove.map((m) => m.id) });
       n += remove.length;
+      withLife += remove.filter((m) => !m.disposable).length;
       bytes += remove.filter((m) => m.exists && m.path !== keeper.path).reduce((a, m) => a + m.size, 0);
     }
-    if (!n) return toast("Coche les versions à supprimer (ou « Tout cocher »)");
+    if (!n) return toast("Coche les versions à supprimer");
     const merge = $("#merge").checked;
-    if (!(await confirmBox(`Supprimer <b>${n}</b> morceaux de la collection et envoyer leurs fichiers à la corbeille (≈ <b>${size(bytes)}</b>) ?<br><br>
+    if (!(await confirmBox(`Supprimer <b>${pl(n, "morceau")}</b> de la collection et envoyer leurs fichiers à la corbeille (≈ <b>${size(bytes)}</b>) ?<br><br>
+      ${withLife ? `⚠️ ${pl(withLife, "version a", "versions ont")} des lectures, des cues ou des playlists.<br>` : ""}
       ${merge ? "Les versions gardées récupèrent playlists, historique, compteur de lectures, My Tags et cues manquants." : "<b>Sans fusion</b> : les playlists des versions supprimées perdent ces morceaux."}<br>La base est sauvegardée avant.`, "Supprimer"))) return;
     const r = await POST("/api/duplicates/resolve", { decisions, merge, trash: true });
     toast(`${pl(r.removed, "morceau supprimé", "morceaux supprimés")}, ${size(r.freed)} libérés`, "ok");
