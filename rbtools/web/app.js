@@ -248,7 +248,7 @@ VIEWS.duplicates = async () => {
       <div class="row"><span class="muted">Chemin contient :</span><input type="text" id="f-path" placeholder="ex. Downloads" style="flex:1"></div>
       <div class="row"><span class="muted">Qualité vs version gardée :</span>
         <select id="f-vs"><option value="">peu importe</option><option value="worse">moins bonne</option><option value="same">identique ou moins bonne</option></select>
-        <label class="chk"><input type="checkbox" id="f-safe"> groupes sans risque uniquement</label></div>
+        <label class="chk" title="Jamais jouées, sans cue et dans aucune playlist"><input type="checkbox" id="f-safe"> versions sans vécu uniquement</label></div>
     </div>
     <div class="row"><button class="btn" id="f-check">Cocher les versions correspondantes</button>
       <button class="btn ghost" id="f-uncheck">Décocher les correspondantes</button>
@@ -259,7 +259,8 @@ VIEWS.duplicates = async () => {
       <span id="sum"></span>
       <select id="show"><option value="all">Afficher tous les groupes</option><option value="checked">Seulement les groupes avec des cases cochées</option><option value="safe">Seulement les groupes sans risque</option></select>
       <label class="chk" title="La version gardée récupère playlists, historique, My Tags, compteur de lectures et (si elle n'en a pas) les cues des doublons"><input type="checkbox" id="merge" checked> Fusionner avant de supprimer</label>
-    </div><button class="btn danger" id="del">Supprimer la sélection</button></div></div>`);
+    </div><div class="row"><button class="btn ghost" id="quick" title="Coche, dans tous les groupes, les versions jamais jouées, sans cue et dans aucune playlist (jamais la version gardée)">Cocher les versions sans vécu</button>
+      <button class="btn danger" id="del">Supprimer la sélection</button></div></div></div>`);
   const list = h(`<div></div>`);
   view.append(panel, bar, list);
 
@@ -267,7 +268,7 @@ VIEWS.duplicates = async () => {
   function matches(m, g) {
     if (m.keep) return false;
     const keeper = g.members.find((x) => x.keep);
-    if ($("#f-safe").checked && !g.safe) return false;
+    if ($("#f-safe").checked && !m.disposable) return false;
     const fm = $$(".f-fmt:checked", panel).map((c) => c.value);
     if (fm.length && !fm.includes(m.filetype)) return false;
     const op = $("#f-plays-op").value, n = Number($("#f-plays").value) || 0;
@@ -291,7 +292,12 @@ VIEWS.duplicates = async () => {
   const matching = () => groups.flatMap((g) => g.members.filter((m) => matches(m, g)));
   function updateCount() { $("#f-count").textContent = `${pl(matching().length, "version correspond", "versions correspondent")} aux critères`; }
   $$("input, select", panel).forEach((el) => el.addEventListener("input", updateCount));
-  $("#f-check").onclick = () => { matching().forEach((m) => (m.rm = true)); render(); };
+  $("#f-check").onclick = () => {
+    const ms = matching();
+    if (!ms.length) return toast("Aucune version ne correspond à ces critères (la version gardée n'est jamais cochée).");
+    ms.forEach((m) => (m.rm = true)); render();
+    toast(`${pl(ms.length, "version cochée", "versions cochées")}`, "ok");
+  };
   $("#f-uncheck").onclick = () => { matching().forEach((m) => (m.rm = false)); render(); };
   $("#f-clear").onclick = () => { all.forEach((m) => (m.rm = false)); render(); };
 
@@ -319,7 +325,8 @@ VIEWS.duplicates = async () => {
       const k = g.members.find((m) => m.keep);
       for (const m of g.members) if (m.rm) { n++; if (m.exists && m.path !== k.path) bytes += m.size; }
     }
-    $("#sum").innerHTML = `<b>${pl(groups.length, "groupe")}</b> · <b>${pl(n, "version cochée", "versions cochées")}</b> · ${size(bytes)} à libérer`;
+    const free = all.filter((m) => !m.keep && m.disposable).length;
+    $("#sum").innerHTML = `<b>${pl(groups.length, "groupe")}</b> · ${free} sans vécu · <b>${pl(n, "version cochée", "versions cochées")}</b> · ${size(bytes)} à libérer`;
     $("#del").disabled = !n;
   }
   function render() {
@@ -336,7 +343,7 @@ VIEWS.duplicates = async () => {
           <td style="width:30px"><input type="checkbox" class="rm" data-m="${mi}" title="Supprimer" ${m.keep ? "disabled" : ""} ${m.rm ? "checked" : ""}></td>
           <td style="width:36px">${m.exists ? playBtn(m.id) : ""}</td>
           <td>${trackCell(m)}</td><td>${fmtBadge(m)} <span class="badge">${size(m.size)}</span> <span class="badge">${dur(m.length)}</span></td>
-          <td>${lifeBadges(m)}${m.same_file_as_keeper ? `<span class="badge blue">même fichier</span>` : ""}</td>
+          <td>${lifeBadges(m)}${m.same_file_as_keeper ? `<span class="badge blue">même fichier</span>` : ""}${!m.keep && m.disposable ? `<span class="badge ok">sans vécu</span>` : ""}</td>
           <td class="path" title="${esc(m.path)}">${esc(m.path)}</td></tr>`).join("")}</tbody></table></div>`);
       el.addEventListener("change", (e) => {
         if (e.target.type === "radio") { setKeeper(g, g.members[Number(e.target.value)]); render(); return; }
@@ -347,6 +354,12 @@ VIEWS.duplicates = async () => {
     summary();
   }
   $("#show").onchange = render;
+  $("#quick").onclick = () => {
+    const ms = all.filter((m) => !m.keep && m.disposable);
+    if (!ms.length) return toast("Aucune version sans vécu : toutes les versions en trop ont au moins une lecture, un cue ou une playlist. Utilise les filtres au-dessus.");
+    ms.forEach((m) => (m.rm = true)); render();
+    toast(`${pl(ms.length, "version sans vécu cochée", "versions sans vécu cochées")}`, "ok");
+  };
   render(); updateCount();
 
   $("#del").onclick = async () => {
