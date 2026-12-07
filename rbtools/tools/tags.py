@@ -151,8 +151,11 @@ def preview_rename(lib: Library, pattern: str, folder_pattern: str = "", root: s
 def apply_rename(lib: Library, moves: list[dict]) -> dict:
     """Déplace / renomme les fichiers puis met à jour la base. En cas d'erreur sur la base,
     les fichiers sont remis à leur place."""
+    from collections import Counter
+
     done: list[tuple[str, str, str]] = []
     errors = []
+    usage = Counter(os.path.normcase(os.path.normpath(t["path"])) for t in lib.tracks() if t["path"])
     try:
         with lib.writing(f"Renommage de {len(moves)} fichiers") as db:
             for mv in moves:
@@ -160,7 +163,7 @@ def apply_rename(lib: Library, moves: list[dict]) -> dict:
                 if not src.exists():
                     errors.append(f"Introuvable : {src}")
                     continue
-                if lib.path_in_use(str(src), exclude=[str(mv["id"])]):
+                if usage[os.path.normcase(os.path.normpath(str(src)))] > 1:
                     errors.append(f"Fichier partagé par plusieurs morceaux, ignoré : {src.name}")
                     continue
                 if dst.exists() and os.path.normcase(str(dst)) != os.path.normcase(str(src)):

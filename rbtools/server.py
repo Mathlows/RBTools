@@ -9,7 +9,7 @@ from fastapi import Body, FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from .core.fileops import AUDIO_EXTS, to_trash
+from .core.fileops import AUDIO_EXTS
 from .core.jobs import JobManager
 from .core.library import Library, RekordboxRunningError
 from .core.settings import Settings
@@ -187,27 +187,28 @@ def create_app(lib: Library | None = None, **lib_kwargs: Any) -> FastAPI:
         return job_response("Fichiers orphelins", lambda j: files.find_orphans(lib, j))
 
     def _check_orphans(paths: list[str]) -> list[str]:
-        roots = [os.path.normcase(os.path.abspath(r)) for r in lib.settings["music_folders"] if r]
+        """Sécurité : uniquement des fichiers audio, dans les dossiers de musique, hors collection."""
+        roots = [os.path.normcase(os.path.abspath(r)).rstrip(os.sep) + os.sep for r in lib.settings["music_folders"] if r]
+        used = lib.used_paths()
         ok = []
         for p in paths:
             ap = os.path.normcase(os.path.abspath(p))
-            if (any(ap.startswith(r.rstrip(os.sep) + os.sep) for r in roots)
-                    and os.path.splitext(ap)[1] in AUDIO_EXTS and not lib.path_in_use(p)):
+            if (any(ap.startswith(r) for r in roots) and os.path.splitext(ap)[1] in AUDIO_EXTS
+                    and os.path.normcase(os.path.normpath(p)) not in used):
                 ok.append(p)
         return ok
 
     @app.post("/api/orphans/trash")
     def orphans_trash(body: dict = Body(...)) -> dict:
-        return need_lib().trash_files(_check_orphans(body["paths"]))
+        need_lib()
+        paths = _check_orphans(body["paths"])
+        return job_response("Suppression des fichiers orphelins", lambda j: lib.trash_files(paths, j))
 
     @app.post("/api/orphans/import")
     def orphans_import(body: dict = Body(...)) -> dict:
-        return files.import_files(need_lib(), _check_orphans(body["paths"]))
-
-    @app.post("/api/orphans/trash_one")
-    def orphan_trash_one(body: dict = Body(...)) -> dict:
-        ok = _check_orphans([body["path"]])
-        return {"trashed": bool(ok) and to_trash(ok[0])}
+        need_lib()
+        paths = _check_orphans(body["paths"])
+        return job_response("Import des fichiers orphelins", lambda j: files.import_files(lib, paths, job=j))
 
     # ------------------------------------------------------------ qualité / analyse
     @app.get("/api/quality/low")

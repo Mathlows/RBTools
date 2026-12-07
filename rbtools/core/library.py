@@ -19,7 +19,7 @@ from typing import Any, Iterable, Iterator
 from sqlalchemy import text
 
 from .backup import BackupManager
-from .fileops import same_file, to_trash
+from .fileops import to_trash
 from .settings import Settings, app_dir
 
 FILETYPE_NAMES = {0: "?", 1: "MP3", 3: "MP4", 4: "M4A", 5: "FLAC", 6: "ALAC", 11: "WAV", 12: "AIFF", 16: "VIDEO"}
@@ -406,17 +406,40 @@ class Library:
                 db.flush()
         return pl
 
-    def trash_files(self, files: Iterable[str]) -> dict:
+    def trash_files(self, files: Iterable[str], job: Any = None, batch: int = 25) -> dict:
+        """Envoie des fichiers à la corbeille par paquets (bien plus rapide sous Windows),
+        avec progression si `job` est fourni."""
+        from send2trash import send2trash
+
+        files = [f for f in dict.fromkeys(files) if f]
         trashed, errors, freed = [], [], 0
-        for f in files:
+        if job is not None:
+            job.progress(0, len(files), "Envoi à la corbeille…")
+        for i in range(0, len(files), batch):
+            chunk = [f for f in files[i:i + batch] if os.path.exists(f)]
+            sizes = {f: os.path.getsize(f) for f in chunk}
             try:
-                size = os.path.getsize(f) if os.path.exists(f) else 0
-                if to_trash(f):
-                    trashed.append(f)
-                    freed += size
-            except Exception as exc:
-                errors.append(f"{f}: {exc}")
+                if chunk:
+                    send2trash(chunk)
+                trashed += chunk
+                freed += sum(sizes.values())
+            except Exception:
+                for f in chunk:  # un fichier pose problème : on refait un par un
+                    try:
+                        if to_trash(f):
+                            trashed.append(f)
+                            freed += sizes[f]
+                    except Exception as exc:
+                        errors.append(f"{os.path.basename(f)} : {exc}")
+            if job is not None:
+                done = min(i + batch, len(files))
+                job.progress(done, None, f"{done} / {len(files)} fichiers envoyés à la corbeille")
         return {"trashed": trashed, "errors": errors, "freed": freed}
+
+    def used_paths(self, exclude: Iterable[str] = ()) -> set[str]:
+        """Chemins (normalisés) utilisés par les morceaux de la collection."""
+        ex = set(exclude)
+        return {os.path.normcase(os.path.normpath(t["path"])) for t in self._tracks if t["path"] and t["id"] not in ex}
 
     def remove_and_trash(self, ids: Iterable[str], reason: str, trash: bool = True) -> dict:
         ids = list(ids)
@@ -427,5 +450,4 @@ class Library:
         return res
 
     def path_in_use(self, path: str, exclude: Iterable[str] = ()) -> bool:
-        ex = set(exclude)
-        return any(same_file(t["path"], path) for t in self._tracks if t["id"] not in ex)
+        return os.path.normcase(os.path.normpath(path)) in self.used_paths(exclude)

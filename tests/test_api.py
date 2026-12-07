@@ -28,7 +28,25 @@ def test_api_guard_and_flow(env):  # noqa: F811
     t = next(t for t in env.tracks() if t["exists"])
     assert c.get(f"/api/audio/{t['id']}").status_code == 200
     # Orphelins : refuse un chemin hors des dossiers de musique
-    assert c.post("/api/orphans/trash", json={"paths": ["/etc/passwd"]}, headers=H).json()["trashed"] == []
+    import time
+
+    def wait(job):
+        for _ in range(100):
+            j = c.get(f"/api/jobs/{job['id']}").json()
+            if j["status"] != "running":
+                return j
+            time.sleep(0.1)
+
+    assert wait(c.post("/api/orphans/trash", json={"paths": ["/etc/passwd"]}, headers=H).json())["result"]["trashed"] == []
+    # Vrais orphelins : envoyés à la corbeille par paquets, avec progression
+    from rbtools.tools import files
+
+    orphans = [o["path"] for o in files.find_orphans(env)]
+    j = wait(c.post("/api/orphans/trash", json={"paths": orphans}, headers=H).json())
+    assert j["status"] == "done" and len(j["result"]["trashed"]) == len(orphans) and j["done"] == len(orphans)
+    import os
+
+    assert not any(os.path.exists(p) for p in orphans)
 
 
 def test_api_rekordbox_running(env, monkeypatch):  # noqa: F811

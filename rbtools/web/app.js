@@ -23,10 +23,19 @@ function dur(s) {
 }
 function h(html) { const t = document.createElement("template"); t.innerHTML = html.trim(); return t.content.firstElementChild; }
 
+let busyCount = 0;
+function busy(on) {
+  busyCount += on ? 1 : -1;
+  $("#busy").classList.toggle("hidden", busyCount <= 0);
+}
 async function api(method, url, body) {
   const opt = { method, headers: { "X-RBTools": "1" } };
   if (body !== undefined) { opt.headers["Content-Type"] = "application/json"; opt.body = JSON.stringify(body); }
-  const r = await fetch(url, opt);
+  // Si une modification dure plus de 0,4 s : écran « en cours » pour éviter de cliquer partout.
+  let shown = false;
+  const timer = method !== "GET" ? setTimeout(() => { shown = true; busy(true); }, 400) : null;
+  let r;
+  try { r = await fetch(url, opt); } finally { clearTimeout(timer); if (shown) busy(false); }
   const data = await r.json().catch(() => ({}));
   if (!r.ok) {
     const msg = data.error || `Erreur ${r.status}`;
@@ -59,10 +68,10 @@ function confirmBox(html, okLabel = "Confirmer", danger = true) {
 
 async function runJob(job, box) {
   box.innerHTML = `<div class="card"><div class="row spread"><b>${esc(job.name)}</b>
-    <button class="btn ghost small">Annuler</button></div><div class="progress"><div></div></div><div class="muted msg"></div></div>`;
+    <button class="btn ghost small">Annuler</button></div><div class="progress"><div style="width:3%"></div></div><div class="muted msg">Démarrage…</div></div>`;
   $("button", box).onclick = () => POST(`/api/jobs/${job.id}/cancel`);
   while (true) {
-    await new Promise((r) => setTimeout(r, 600));
+    await new Promise((r) => setTimeout(r, 300));
     const j = await GET(`/api/jobs/${job.id}`);
     $(".progress > div", box).style.width = j.total ? `${(100 * j.done) / j.total}%` : "30%";
     $(".msg", box).textContent = j.message || "";
@@ -513,15 +522,32 @@ VIEWS.orphans = async () => {
   const table = trackTable(rows, [{ h: "Fichier", f: (r) => `<b>${esc(r.filename)}</b>` }, { h: "Taille", f: (r) => size(r.size) },
     { h: "Dossier", cls: "path", f: (r) => esc(r.folder) }], { key: (r) => r.path });
   view.append(bar, table);
+  const actBox = h(`<div></div>`);
+  bar.after(actBox);
+  const lock = (on) => $$("button", bar).forEach((b) => (b.disabled = on));
   $("#del").onclick = async () => {
     const p = table.keys(); if (!p.length) return toast("Coche des fichiers");
-    if (!(await confirmBox(`Envoyer <b>${p.length}</b> fichiers à la corbeille ?`, "Supprimer"))) return;
-    const r = await POST("/api/orphans/trash", { paths: p }); toast(`${r.trashed.length} fichiers supprimés, ${size(r.freed)} libérés`, "ok"); route();
+    const bytes = table.selected().reduce((a, r) => a + r.size, 0);
+    if (!(await confirmBox(`Envoyer <b>${pl(p.length, "fichier")}</b> à la corbeille (${size(bytes)}) ?`, "Supprimer"))) return;
+    lock(true);
+    try {
+      const r = await runJob(await POST("/api/orphans/trash", { paths: p }), actBox);
+      toast(`${pl(r.trashed.length, "fichier supprimé", "fichiers supprimés")}, ${size(r.freed)} libérés (vide la corbeille pour récupérer la place)`, "ok");
+      if (r.trashed.length < p.length && !r.errors.length) toast(`${p.length - r.trashed.length} fichier(s) ignoré(s) : hors des dossiers de musique, déjà supprimé(s) ou utilisé(s) par Rekordbox`);
+      r.errors.slice(0, 5).forEach((e) => toast(e, "err"));
+      if (r.errors.length > 5) toast(`… et ${r.errors.length - 5} autres erreurs`, "err");
+    } finally { lock(false); }
+    route();
   };
   $("#imp").onclick = async () => {
     const p = table.keys(); if (!p.length) return toast("Coche des fichiers");
-    const r = await POST("/api/orphans/import", { paths: p });
-    toast(`${r.added} fichiers importés dans la playlist RBTools / Importés. Lance l'analyse dans Rekordbox.`, "ok"); r.errors.forEach((e) => toast(e, "err")); route();
+    lock(true);
+    try {
+      const r = await runJob(await POST("/api/orphans/import", { paths: p }), actBox);
+      toast(`${pl(r.added, "fichier importé", "fichiers importés")} dans la playlist RBTools / Importés. Lance l'analyse dans Rekordbox.`, "ok");
+      r.errors.slice(0, 5).forEach((e) => toast(e, "err"));
+    } finally { lock(false); }
+    route();
   };
 };
 

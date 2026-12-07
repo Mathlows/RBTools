@@ -92,7 +92,8 @@ def convert(lib: Library, ids: list[str], job: Job, trash_original: bool | None 
         raise
     freed = 0
     if trash_original:
-        old = [t["path"] for t, _ in done if not lib.path_in_use(t["path"])]
+        used = lib.used_paths()
+        old = [t["path"] for t, _ in done if os.path.normcase(os.path.normpath(t["path"])) not in used]
         res = lib.trash_files(old)
         errors += res["errors"]
         freed = res["freed"] - sum(os.path.getsize(n) for _, n in done)

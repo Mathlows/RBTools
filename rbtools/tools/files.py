@@ -108,12 +108,14 @@ def read_tags(path: str) -> dict:
     return info
 
 
-def import_files(lib: Library, paths: list[str], playlist: str = "Importés") -> dict:
+def import_files(lib: Library, paths: list[str], playlist: str = "Importés", job: Job | None = None) -> dict:
     """Ajoute des fichiers à la collection (tags lus dans le fichier) + playlist RBTools/Importés.
     Rekordbox les analysera au premier chargement (ou via clic droit > Analyser)."""
     added, errors, ids = 0, [], []
     with lib.writing(f"Import de {len(paths)} fichiers orphelins") as db:
-        for p in paths:
+        for i, p in enumerate(paths):
+            if job is not None:
+                job.progress(i, len(paths), f"{i} / {len(paths)} fichiers importés")
             try:
                 tags = read_tags(p)
                 kw = {"Title": tags["Title"], "Length": tags["Length"], "BitRate": tags["BitRate"],
